@@ -1,5 +1,11 @@
 # Changelog
 
+## [4.1.1] - 2026-12-14
+
+### Fixed
+
+- Find stable updates even when the first page of GitHub releases contains only prereleases. Cancelling an update check stops pagination, and repeated pages stop with an error.
+
 ## [4.1.0] - 2026-11-19
 
 ### Added

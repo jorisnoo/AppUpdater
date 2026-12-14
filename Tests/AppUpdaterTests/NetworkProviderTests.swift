@@ -35,6 +35,20 @@ final class NetworkProviderTests: XCTestCase {
         XCTAssertEqual(releases.map(\.tagName.description), ["1.2.3"])
     }
 
+    func testFetchIncludesStableReleasesAfterAPageOfPrereleases() async throws {
+        let releases = try await provider().fetchReleases(owner: "test", repo: "pages")
+        XCTAssertEqual(releases.map(\.prerelease), [true, false])
+    }
+
+    func testFetchStopsOnARepeatedPage() async throws {
+        do {
+            _ = try await provider().fetchReleases(owner: "test", repo: "loop")
+            XCTFail("Expected pagination loop to fail")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .httpTooManyRedirects)
+        }
+    }
+
     func testFetchPreservesForbiddenStatusAndBody() async throws {
         do {
             _ = try await provider().fetchReleases(owner: "test", repo: "forbidden")
@@ -93,7 +107,7 @@ final class NetworkProviderTests: XCTestCase {
     func testCancellingFetchStopsURLTask() async {
         let provider = provider()
         let id = UUID().uuidString
-        let url = URL(string: "https://api.github.com/repos/slow/\(id)/releases")!
+        let url = URL(string: "https://api.github.com/repos/slow/\(id)/releases?per_page=100")!
         await assertCancellationReachesURLTask(url) {
             _ = try await provider.fetchReleases(owner: "slow", repo: id)
             XCTFail("Cancelled fetch must not return releases")
@@ -168,7 +182,20 @@ private final class NetworkFixtureProtocol: URLProtocol, @unchecked Sendable {
         }
         let status: Int
         let data: Data
+        var headers: [String: String] = [:]
         switch (url.host, url.path) {
+        case ("api.github.com", "/repos/test/pages/releases"):
+            status = 200
+            if url.query == "page=2" {
+                data = Data(#"[{"tag_name":"1.2.3","prerelease":false,"assets":[],"html_url":"https://example.invalid"}]"#.utf8)
+            } else {
+                headers["Link"] = #"<https://api.github.com/repos/test/pages/releases?page=2>; rel="next", <https://api.github.com/repos/test/pages/releases?page=2>; rel="last""#
+                data = Data(#"[{"tag_name":"1.3.0-beta.1","prerelease":true,"assets":[],"html_url":"https://example.invalid"}]"#.utf8)
+            }
+        case ("api.github.com", "/repos/test/loop/releases"):
+            status = 200
+            headers["Link"] = "<\(url.absoluteString)>; rel=\"next\""
+            data = Data("[]".utf8)
         case ("api.github.com", "/repos/test/app/releases"):
             status = 200
             data = Data(#"[{"tag_name":"1.2.3","prerelease":false,"assets":[],"html_url":"https://example.invalid"}]"#.utf8)
@@ -188,8 +215,8 @@ private final class NetworkFixtureProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
             return
         }
-        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
-                                       headerFields: ["Content-Length": String(data.count)])!
+        headers["Content-Length"] = String(data.count)
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
