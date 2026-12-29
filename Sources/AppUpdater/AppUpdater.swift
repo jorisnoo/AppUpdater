@@ -557,7 +557,9 @@ func unzip(_ url: URL) async throws -> URL? {
     let extractionDir = url.deletingLastPathComponent()
     try validateExtractedContents(in: extractionDir)
 
-    return try findApp()
+    let app = try findApp()
+    if let app { try restoreResourceNames(in: app) }
+    return app
 }
 
 // MARK: - Debug Trace helper

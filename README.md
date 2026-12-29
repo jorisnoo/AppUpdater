@@ -78,7 +78,7 @@ Replacement retains the source update and temporarily keeps a backup of the inst
 
 Install on quit uses the same validation and replacement, without launching another instance. Installing a saved update cancels an in-flight check rather than waiting for the network. If installation fails, the controller logs the failure, retains the pending update, and lets the user quit normally.
 
-Archive extraction uses macOS `bsdtar` with its default path protections, rejects traversal paths before extraction, and validates extracted symlinks. Child-process output is drained concurrently and extraction has a timeout.
+Archive extraction uses macOS `bsdtar` with its default path protections, rejects traversal paths before extraction, and validates extracted symlinks. If extraction changes the Unicode spelling of a resource name, AppUpdater restores the equivalent spelling recorded in the bundle’s code signature before validation. Child-process output is drained concurrently and extraction has a timeout.
 
 ## Core API
 
