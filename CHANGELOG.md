@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.1.2] - 2026-12-29
+
+### Fixed
+
+- Apps that finish asynchronous work before quitting, using `.terminateLater`, can now complete it when an update restarts them.
+- Restart Now and Restart and Update ask the user to close an open sheet or modal dialog before replacing the app. The update stays ready for another try.
+- Updates that contain resources with accented file names no longer fail signature validation because extraction changed the spelling of the name.
+
 ## [4.1.1] - 2026-12-14
 
 ### Fixed
