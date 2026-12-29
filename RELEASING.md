@@ -17,7 +17,7 @@ python3 scripts/test_release.py
 
 Install the project’s normal dependencies first. The helper runs these checks when publishing; dry-run prints them without executing them. Run any additional checks needed for the changed behavior before committing.
 
-Require the **AppUpdater tests** GitHub Actions check on `main`. Every branch push and pull request runs both checks, including changes that touch only release tooling. Review dependency updates like other pull requests. Verify the proposed release commit is green before tagging it.
+GitHub Actions does not use Mac runners. The required **AppUpdater tests** check runs only the release helper tests, on Linux, so a green check says nothing about the Swift code. Run `swift test --force-resolved-versions` on a Mac before opening or merging a pull request, including dependency updates. The release helper runs it again before tagging. Verify the proposed release commit is green before tagging it.
 
 ## Release
 
