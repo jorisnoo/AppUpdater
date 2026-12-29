@@ -327,7 +327,7 @@ public final class AppUpdater: ObservableObject {
         return installedBundle.bundleURL
     }
 
-    private func replaceValidatedBundle(_ bundle: Bundle) async throws -> URL {
+    private func replaceValidatedBundle(_ bundle: Bundle, restarting: Bool = false) async throws -> URL {
         try validateInstallLocation()
         try validateVersion(bundle)
         let destination = installedBundle.bundleURL
@@ -338,6 +338,12 @@ public final class AppUpdater: ObservableObject {
         guard let staged = Bundle(url: stagedURL),
               try await validateCodeSigning(installedBundle, staged) else { throw Error.codeSigningIdentity }
         try validateVersion(staged)
+        // A sheet can open while signature validation is suspended. Check at
+        // the last synchronous point before replacement, only for restarts.
+        if restarting, let app = NSApp,
+           app.modalWindow != nil || app.windows.contains(where: { $0.attachedSheet != nil }) {
+            throw RestartBlockedError()
+        }
         let backupName = ".\(destination.lastPathComponent).\(UUID().uuidString).backup"
         _ = try FileManager.default.replaceItemAt(destination, withItemAt: stagedURL, backupItemName: backupName,
                                                   options: [.usingNewMetadataOnly, .withoutDeletingBackupItem])
@@ -354,7 +360,7 @@ public final class AppUpdater: ObservableObject {
         isInstalling = true
         cancelCheck()
         defer { isInstalling = false }
-        let backup = try await replaceValidatedBundle(bundle)
+        let backup = try await replaceValidatedBundle(bundle, restarting: true)
         do {
             try await launchApplication(installedBundle.bundleURL)
         } catch let launchError {
@@ -378,7 +384,13 @@ public final class AppUpdater: ObservableObject {
     var restoreBackup: (URL, URL) throws -> Void = { destination, backup in
         _ = try FileManager.default.replaceItemAt(destination, withItemAt: backup, options: .usingNewMetadataOnly)
     }
-    var terminateApplication: () -> Void = { NSApp.terminate(nil) }
+    var terminateApplication: () -> Void = {
+        // AppKit can wait inside terminate for a .terminateLater reply. Leave
+        // the main queue free for the delegate's async work while it waits.
+        RunLoop.main.perform {
+            MainActor.assumeIsolated { NSApp.terminate(nil) }
+        }
+    }
     var launchApplication: (URL) async throws -> Void = { url in
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Swift.Error>) in
             let configuration = NSWorkspace.OpenConfiguration()
@@ -545,7 +557,9 @@ func unzip(_ url: URL) async throws -> URL? {
     let extractionDir = url.deletingLastPathComponent()
     try validateExtractedContents(in: extractionDir)
 
-    return try findApp()
+    let app = try findApp()
+    if let app { try restoreResourceNames(in: app) }
+    return app
 }
 
 // MARK: - Debug Trace helper
@@ -561,6 +575,12 @@ extension AppUpdater {
     func traceFailure(_ operation: String, _ error: Swift.Error) {
         let nsError = error as NSError
         Self.logger.error("\(operation, privacy: .public): \(nsError.domain, privacy: .public) \(nsError.code) – \(error.localizedDescription, privacy: .private)")
+    }
+}
+
+struct RestartBlockedError: LocalizedError {
+    var errorDescription: String? {
+        "Close any open sheets or dialogs, then try Restart and Update again."
     }
 }
 

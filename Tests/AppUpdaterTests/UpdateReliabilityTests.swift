@@ -67,6 +67,47 @@ final class UpdateReliabilityTests: XCTestCase {
         XCTAssertFalse(slow.isRunning)
     }
 
+    func testSignedResourcesSurviveSupportedArchives() async throws {
+        let root = try temporaryDirectory()
+        let original = try bundle(in: root, version: "1.1.0")
+        let resources = original.bundlePath + "/Contents/Resources/"
+        // URL file-system representations may decompose names before creation.
+        XCTAssertEqual(mkdir(resources + "Caf\u{00E9}", 0o755), 0)
+        for name in ["\u{00DC}bung.txt", "Caf\u{00E9}/e\u{0301}.txt", "Uebung.txt"] {
+            let file = try XCTUnwrap(fopen(resources + name, "w"))
+            fclose(file)
+        }
+        let sign = Process()
+        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        sign.arguments = ["-f", "-s", "-", original.bundlePath]
+        _ = try await sign.launching()
+        try Bundle.validateUpdate(at: original.bundleURL, against: original.bundleURL)
+
+        for suffix in ["tar", "tar.gz", "tgz", "tar.xz", "tar.bz2", "zip"] {
+            let directory = try temporaryDirectory()
+            let archive = directory.appendingPathComponent("Review-1.1.0." + suffix)
+            let create = Process()
+            create.currentDirectoryURL = root
+            create.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+            create.arguments = ["-acf", archive.path, "Review.app"]
+            _ = try await create.launching()
+            let extracted = try await unzip(archive)
+            let app = try XCTUnwrap(extracted)
+            XCTAssertNoThrow(try Bundle.validateUpdate(at: app, against: original.bundleURL), suffix)
+            let saved = try DeferredUpdate.persistBundle(try XCTUnwrap(Bundle(url: app)), to: directory)
+            XCTAssertNoThrow(try Bundle.validateUpdate(at: saved, against: original.bundleURL), suffix)
+
+            let installed = try bundle(in: temporaryDirectory())
+            let signInstalled = Process()
+            signInstalled.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+            signInstalled.arguments = ["-f", "-s", "-", "-r", "=designated => identifier test.appupdater.review", installed.bundlePath]
+            _ = try await signInstalled.launching()
+            try await updater(installed: installed).replaceBundle(XCTUnwrap(Bundle(url: saved)))
+            XCTAssertEqual(installed.updateVersion.description, "1.1.0", suffix)
+            try Bundle.validateUpdate(at: installed.bundleURL, against: original.bundleURL)
+        }
+    }
+
     func testTamperedSignedBundleIsRejected() async throws {
         let root = try temporaryDirectory()
         let current = try bundle(in: root)
@@ -279,6 +320,45 @@ final class UpdateReliabilityTests: XCTestCase {
         XCTAssertEqual(reused.bundlePath, saved)
     }
 
+    func testRestartWithAttachedSheetKeepsSavedUpdateForRetry() async throws {
+        _ = ReplyApplication.shared
+        let parent = NSWindow(contentRect: NSMakeRect(0, 0, 300, 200), styleMask: .titled, backing: .buffered, defer: false)
+        let sheet = NSWindow(contentRect: NSMakeRect(0, 0, 200, 100), styleMask: .titled, backing: .buffered, defer: false)
+        let root = try temporaryDirectory()
+        let installed = try bundle(in: root)
+        let candidate = try bundle(in: root, name: "Candidate", version: "2.0.0")
+        let updater = updater(installed: installed)
+        updater.skipCodeSignValidation = true
+        let releases = try await MockReleaseProvider().fetchReleases(owner: "test", repo: "test")
+        let release = try XCTUnwrap(releases.first)
+        let suite = "AppUpdaterTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let controller = AppUpdateController(updater: updater, defaults: defaults,
+                                             directory: root.appendingPathComponent("Pending"), automaticChecks: false)
+        updater.state = .downloaded(release, try XCTUnwrap(release.assets.first), candidate)
+        try controller.saveDownloadedUpdate()
+        let saved = try XCTUnwrap(controller.pendingUpdate?.loadBundle())
+        var events: [String] = []
+        updater.launchApplication = { _ in events.append("launch") }
+        updater.terminateApplication = { events.append("quit") }
+
+        parent.beginSheet(sheet, completionHandler: nil)
+        XCTAssertTrue(parent.attachedSheet === sheet)
+        do {
+            try await updater.installThrowing(saved)
+            XCTFail("Should refuse restart with a sheet")
+        } catch is RestartBlockedError { }
+        parent.endSheet(sheet)
+        XCTAssertEqual(installed.updateVersion.description, "1.0.0")
+        XCTAssertNotNil(controller.pendingUpdate?.loadBundle())
+        XCTAssertNotNil(defaults.data(forKey: "deferredUpdate"))
+        XCTAssertTrue(events.isEmpty)
+        try await updater.installThrowing(saved)
+        XCTAssertEqual(events, ["launch", "quit"])
+        XCTAssertNil(controller.pendingUpdate)
+    }
+
     func testInstallOnQuitReplacesBeforeCleaningUpAndRepliesOnce() async throws {
         let root = try temporaryDirectory()
         let installed = try bundle(in: root)
@@ -295,7 +375,8 @@ final class UpdateReliabilityTests: XCTestCase {
         let controller = AppUpdateController(updater: updater, defaults: defaults, directory: directory, automaticChecks: false)
         updater.state = .downloaded(release, asset, downloaded)
         try controller.saveDownloadedUpdate()
-        let application = ReplyApplication()
+        let application = try XCTUnwrap(ReplyApplication.shared as? ReplyApplication)
+        defer { application.onReply = nil }
         let replied = expectation(description: "Termination reply")
         application.onReply = { shouldTerminate in
             XCTAssertTrue(shouldTerminate)
