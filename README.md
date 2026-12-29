@@ -72,6 +72,8 @@ The controller owns persistence under `Application Support/<bundle identifier>/P
 
 The package verifies sealed resources, nested code, and all architectures using Security.framework. It verifies the downloaded bundle again after copying it into a staging directory on the installation volume. An invalid signature, different app identity, or incompatible version stops installation before replacement.
 
+If a sheet or modal dialog is open when replacement would begin, Restart Now and Restart and Update ask you to close it. The saved update remains available for retry.
+
 Replacement retains the source update and temporarily keeps a backup of the installed app. Restarting waits for launch confirmation; if launch reports failure, AppUpdater tries to restore the old bundle. If restoration also fails, the error reports both failures and the backup location for manual recovery. Only a confirmed launch triggers success callbacks and termination. This confirms launch, not the subsequent health of the application.
 
 Install on quit uses the same validation and replacement, without launching another instance. Installing a saved update cancels an in-flight check rather than waiting for the network. If installation fails, the controller logs the failure, retains the pending update, and lets the user quit normally.

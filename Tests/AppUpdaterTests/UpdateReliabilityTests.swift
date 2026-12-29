@@ -279,6 +279,45 @@ final class UpdateReliabilityTests: XCTestCase {
         XCTAssertEqual(reused.bundlePath, saved)
     }
 
+    func testRestartWithAttachedSheetKeepsSavedUpdateForRetry() async throws {
+        _ = ReplyApplication.shared
+        let parent = NSWindow(contentRect: NSMakeRect(0, 0, 300, 200), styleMask: .titled, backing: .buffered, defer: false)
+        let sheet = NSWindow(contentRect: NSMakeRect(0, 0, 200, 100), styleMask: .titled, backing: .buffered, defer: false)
+        let root = try temporaryDirectory()
+        let installed = try bundle(in: root)
+        let candidate = try bundle(in: root, name: "Candidate", version: "2.0.0")
+        let updater = updater(installed: installed)
+        updater.skipCodeSignValidation = true
+        let releases = try await MockReleaseProvider().fetchReleases(owner: "test", repo: "test")
+        let release = try XCTUnwrap(releases.first)
+        let suite = "AppUpdaterTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let controller = AppUpdateController(updater: updater, defaults: defaults,
+                                             directory: root.appendingPathComponent("Pending"), automaticChecks: false)
+        updater.state = .downloaded(release, try XCTUnwrap(release.assets.first), candidate)
+        try controller.saveDownloadedUpdate()
+        let saved = try XCTUnwrap(controller.pendingUpdate?.loadBundle())
+        var events: [String] = []
+        updater.launchApplication = { _ in events.append("launch") }
+        updater.terminateApplication = { events.append("quit") }
+
+        parent.beginSheet(sheet, completionHandler: nil)
+        XCTAssertTrue(parent.attachedSheet === sheet)
+        do {
+            try await updater.installThrowing(saved)
+            XCTFail("Should refuse restart with a sheet")
+        } catch is RestartBlockedError { }
+        parent.endSheet(sheet)
+        XCTAssertEqual(installed.updateVersion.description, "1.0.0")
+        XCTAssertNotNil(controller.pendingUpdate?.loadBundle())
+        XCTAssertNotNil(defaults.data(forKey: "deferredUpdate"))
+        XCTAssertTrue(events.isEmpty)
+        try await updater.installThrowing(saved)
+        XCTAssertEqual(events, ["launch", "quit"])
+        XCTAssertNil(controller.pendingUpdate)
+    }
+
     func testInstallOnQuitReplacesBeforeCleaningUpAndRepliesOnce() async throws {
         let root = try temporaryDirectory()
         let installed = try bundle(in: root)
@@ -295,7 +334,8 @@ final class UpdateReliabilityTests: XCTestCase {
         let controller = AppUpdateController(updater: updater, defaults: defaults, directory: directory, automaticChecks: false)
         updater.state = .downloaded(release, asset, downloaded)
         try controller.saveDownloadedUpdate()
-        let application = ReplyApplication()
+        let application = try XCTUnwrap(ReplyApplication.shared as? ReplyApplication)
+        defer { application.onReply = nil }
         let replied = expectation(description: "Termination reply")
         application.onReply = { shouldTerminate in
             XCTAssertTrue(shouldTerminate)
