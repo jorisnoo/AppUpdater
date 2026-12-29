@@ -378,7 +378,13 @@ public final class AppUpdater: ObservableObject {
     var restoreBackup: (URL, URL) throws -> Void = { destination, backup in
         _ = try FileManager.default.replaceItemAt(destination, withItemAt: backup, options: .usingNewMetadataOnly)
     }
-    var terminateApplication: () -> Void = { NSApp.terminate(nil) }
+    var terminateApplication: () -> Void = {
+        // AppKit can wait inside terminate for a .terminateLater reply. Leave
+        // the main queue free for the delegate's async work while it waits.
+        RunLoop.main.perform {
+            MainActor.assumeIsolated { NSApp.terminate(nil) }
+        }
+    }
     var launchApplication: (URL) async throws -> Void = { url in
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Swift.Error>) in
             let configuration = NSWorkspace.OpenConfiguration()
