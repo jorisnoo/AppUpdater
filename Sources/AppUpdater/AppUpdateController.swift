@@ -82,8 +82,24 @@ public final class AppUpdateController: NSObject, ObservableObject, NSMenuItemVa
                     showMessage("No Updates Available", "You're running the latest version of \(appName).")
                 }
             } catch {
-                if !terminating { showMessage("Update Check Failed", error.localizedDescription, warning: true) }
+                if !terminating { showMessage("Update Check Failed", Self.checkFailureMessage(error), warning: true) }
             }
+        }
+    }
+
+    static func checkFailureMessage(_ error: Error) -> String {
+        guard let network = error as? URLError else { return error.localizedDescription }
+        switch network.code {
+        case .notConnectedToInternet:
+            return "This Mac is offline. Check your internet connection and try again."
+        case .timedOut:
+            return "The update request timed out. Try again later."
+        case .networkConnectionLost:
+            return "The connection was interrupted. Try again."
+        case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
+            return "Could not reach the update server. Check your connection and try again."
+        default:
+            return error.localizedDescription
         }
     }
 

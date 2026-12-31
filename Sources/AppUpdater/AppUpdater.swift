@@ -19,6 +19,7 @@ public final class AppUpdater: ObservableObject {
     }
 
     public var provider: ReleaseProvider
+    public var limits = UpdateLimits()
 
     /// update state
     @Published public var state: UpdateState = .none
@@ -236,7 +237,9 @@ public final class AppUpdater: ObservableObject {
         var keepBundle = false
         defer { if !keepBundle { try? FileManager.default.removeItem(at: tmpdir) } }
 
-        let downloadState = try await provider.download(asset: asset, to: tmpdir.appendingPathComponent("download"))
+        let limits = self.limits
+        let downloadState = try await provider.download(asset: asset, to: tmpdir.appendingPathComponent("download"),
+                                                        maximumBytes: limits.maximumDownloadBytes)
 
         var dst: URL? = nil
         for try await state in downloadState {
@@ -257,12 +260,12 @@ public final class AppUpdater: ObservableObject {
             throw Error.downloadFailed
         }
 
-        guard let unziped = try await unzip(dst) else {
+        guard let extracted = try await unzip(dst, limits: limits) else {
             trace("unzip failed")
             throw Error.unzipFailed
         }
 
-        guard let downloadedAppBundle = Bundle(url: unziped) else {
+        guard let downloadedAppBundle = Bundle(url: extracted) else {
             throw Error.invalidDownloadedBundle
         }
 
@@ -385,11 +388,7 @@ public final class AppUpdater: ObservableObject {
         _ = try FileManager.default.replaceItemAt(destination, withItemAt: backup, options: .usingNewMetadataOnly)
     }
     var terminateApplication: () -> Void = {
-        // AppKit can wait inside terminate for a .terminateLater reply. Leave
-        // the main queue free for the delegate's async work while it waits.
-        RunLoop.main.perform {
-            MainActor.assumeIsolated { NSApp.terminate(nil) }
-        }
+        ApplicationTermination.schedule { NSApp.terminate(nil) }
     }
     var launchApplication: (URL) async throws -> Void = { url in
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Swift.Error>) in
@@ -508,37 +507,45 @@ extension Array where Element == Release {
     }
 }
 
-func unzip(_ url: URL) async throws -> URL? {
+func unzip(_ url: URL, limits: UpdateLimits = .init()) async throws -> URL? {
 
     let proc = Process()
     proc.currentDirectoryURL = url.deletingLastPathComponent()
 
     // macOS bsdtar reads both zip and tar. Its default extraction rejects writes
     // through symlinks and paths containing ".." (never enable -P).
-    let listing = Process()
-    listing.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-    listing.arguments = ["-tf", url.path]
-    let (contents, _) = try await listing.launching()
-    for path in String(decoding: contents, as: UTF8.self).split(separator: "\n") {
-        guard !path.hasPrefix("/"), !path.split(separator: "/").contains("..") else {
-            throw AppUpdater.Error.pathTraversalDetected
-        }
-    }
+    try limits.inspect(url)
+    try Task.checkCancellation()
     proc.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
     proc.arguments = ["-xf", url.path, "--no-same-owner"]
 
-    func validateExtractedContents(in directory: URL) throws {
-        let basePath = directory.standardizedFileURL.path + "/"
-        guard let enumerator = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.isSymbolicLinkKey]) else {
-            return
-        }
+    func validateExtractedContents(in directory: URL, excluding archive: URL) throws {
+        let basePath = directory.resolvingSymlinksInPath().path + "/"
+        let archivePath = archive.resolvingSymlinksInPath().path
+        var readError: Swift.Error?
+        guard let enumerator = FileManager.default.enumerator(
+            at: directory, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+            errorHandler: { _, error in readError = error; return false }
+        ) else { throw AppUpdater.Error.unzipFailed }
 
+        var bytesLeft = limits.maximumExtractedBytes
+        var entriesLeft = limits.maximumEntries
         while let url = enumerator.nextObject() as? URL {
+            try Task.checkCancellation()
             let resolved = url.resolvingSymlinksInPath().standardizedFileURL.path
             guard (resolved + "/").hasPrefix(basePath) else {
                 throw AppUpdater.Error.pathTraversalDetected
             }
+            if resolved == archivePath && url.lastPathComponent == archive.lastPathComponent { continue }
+            guard entriesLeft > 0 else { throw UpdateLimitError.entries }
+            entriesLeft -= 1
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            if values.isRegularFile == true {
+                guard let size = values.fileSize, size <= bytesLeft else { throw UpdateLimitError.extracted }
+                bytesLeft -= Int64(size)
+            }
         }
+        if let readError { throw readError }
     }
 
     func findApp() throws -> URL? {
@@ -555,7 +562,7 @@ func unzip(_ url: URL) async throws -> URL? {
     _ = try await proc.launching(timeout: 120)
 
     let extractionDir = url.deletingLastPathComponent()
-    try validateExtractedContents(in: extractionDir)
+    try validateExtractedContents(in: extractionDir, excluding: url)
 
     let app = try findApp()
     if let app { try restoreResourceNames(in: app) }

@@ -1,0 +1,5 @@
+module CAppUpdaterArchive {
+    header "CAppUpdaterArchive.h"
+    link "archive"
+    export *
+}

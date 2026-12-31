@@ -3,6 +3,15 @@ import Foundation
 public protocol ReleaseProvider: Sendable {
     func fetchReleases(owner: String, repo: String) async throws -> [Release]
     func download(asset: Release.Asset, to saveLocation: URL) async throws -> AsyncThrowingStream<DownloadingState, Error>
+    func download(asset: Release.Asset, to saveLocation: URL, maximumBytes: Int64) async throws -> AsyncThrowingStream<DownloadingState, Error>
+}
+
+public extension ReleaseProvider {
+    // Existing providers remain source-compatible. AppUpdater also checks the
+    // completed file before extraction.
+    func download(asset: Release.Asset, to saveLocation: URL, maximumBytes: Int64) async throws -> AsyncThrowingStream<DownloadingState, Error> {
+        try await download(asset: asset, to: saveLocation)
+    }
 }
 
 public struct GithubReleaseProvider: ReleaseProvider, Sendable {
@@ -57,6 +66,10 @@ public struct GithubReleaseProvider: ReleaseProvider, Sendable {
     }
 
     public func download(asset: Release.Asset, to saveLocation: URL) async throws -> AsyncThrowingStream<DownloadingState, Error> {
-        return try await session.downloadTask(with: asset.downloadUrl, to: saveLocation)
+        try await download(asset: asset, to: saveLocation, maximumBytes: UpdateLimits().maximumDownloadBytes)
+    }
+
+    public func download(asset: Release.Asset, to saveLocation: URL, maximumBytes: Int64) async throws -> AsyncThrowingStream<DownloadingState, Error> {
+        try await session.downloadTask(with: asset.downloadUrl, to: saveLocation, maximumBytes: maximumBytes)
     }
 }

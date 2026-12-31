@@ -83,6 +83,35 @@ final class NetworkProviderTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
     }
 
+    func testOversizedDownloadIsNeverSavedEvenWithoutContentLength() async throws {
+        for name in ["app.zip", "unknown-size.zip"] {
+            let url = destination()
+            let stream = try await provider().download(asset: asset(name), to: url, maximumBytes: 100)
+            do {
+                for try await state in stream {
+                    if case .finished = state { XCTFail("Oversized download must not finish") }
+                }
+                XCTFail("Expected the download limit to be enforced")
+            } catch UpdateLimitError.download {}
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        }
+    }
+
+    @MainActor
+    func testRateLimitsAreDistinctFromAccessDenialsAndDoNotPrintDownloadURLs() throws {
+        let url = URL(string: "https://assets.invalid/private-path?query=private")!
+        func message(_ status: Int, remaining: String) -> String {
+            let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
+                                           headerFields: ["X-RateLimit-Remaining": remaining])!
+            return AppUpdateController.checkFailureMessage(HTTPError.badStatusCode(status, Data(), response))
+        }
+        XCTAssertEqual(message(429, remaining: "1"), message(403, remaining: "0"))
+        XCTAssertNotEqual(message(403, remaining: "1"), message(403, remaining: "0"))
+        XCTAssertFalse(message(403, remaining: "1").contains("private"))
+        XCTAssertNotEqual(AppUpdateController.checkFailureMessage(URLError(.notConnectedToInternet)),
+                          AppUpdateController.checkFailureMessage(URLError(.timedOut)))
+    }
+
     func testDownloadReportsProgressAndSavesResponse() async throws {
         let url = destination()
         let stream = try await provider().download(asset: asset("app.zip"), to: url)
@@ -93,7 +122,7 @@ final class NetworkProviderTests: XCTestCase {
             switch state {
             case .progress(let fraction):
                 XCTAssertTrue((0...1).contains(fraction))
-                sawProgress = true
+                sawProgress = sawProgress || fraction > 0
             case .finished(let location):
                 XCTAssertEqual(location, url)
                 XCTAssertEqual(try Data(contentsOf: location), NetworkFixtureProtocol.archive)
@@ -208,14 +237,14 @@ private final class NetworkFixtureProtocol: URLProtocol, @unchecked Sendable {
         case ("assets.invalid", "/missing.zip"):
             status = 404
             data = Data("not found".utf8)
-        case ("assets.invalid", "/app.zip"):
+        case ("assets.invalid", "/app.zip"), ("assets.invalid", "/unknown-size.zip"):
             status = 200
             data = Self.archive
         default:
             client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
             return
         }
-        headers["Content-Length"] = String(data.count)
+        if url.path != "/unknown-size.zip" { headers["Content-Length"] = String(data.count) }
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)

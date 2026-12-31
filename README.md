@@ -78,6 +78,8 @@ Replacement retains the source update and temporarily keeps a backup of the inst
 
 Install on quit uses the same validation and replacement, without launching another instance. Installing a saved update cancels an in-flight check rather than waiting for the network. If installation fails, the controller logs the failure, retains the pending update, and lets the user quit normally.
 
+By default, downloads are limited to 2 GiB and extracted updates to 4 GiB and 100,000 entries. Set `controller.updater.limits` to an `UpdateLimits` value before starting checks to customize these limits. The GitHub provider stops oversized transfers. Custom providers can implement `download(asset:to:maximumBytes:)` to enforce the same limit in transit. All providers' archives are checked on disk. AppUpdater checks the sizes and paths in archive headers using macOS libarchive before extraction and counts the extracted files again before installation.
+
 Archive extraction uses macOS `bsdtar` with its default path protections, rejects traversal paths before extraction, and validates extracted symlinks. If extraction changes the Unicode spelling of a resource name, AppUpdater restores the equivalent spelling recorded in the bundle’s code signature before validation. Child-process output is drained concurrently and extraction has a timeout.
 
 ## Core API

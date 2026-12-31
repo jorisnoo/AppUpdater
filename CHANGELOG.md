@@ -1,5 +1,16 @@
 # Changelog
 
+## [4.2.0] - 2027-01-01
+
+### Added
+
+- Limit update downloads to 2 GiB and unpacked updates to 4 GiB and 100,000 entries by default. Apps can adjust these limits with `UpdateLimits`.
+
+### Fixed
+
+- Wait until the main queue can handle the app’s quit reply before restarting, even when a dialog runs its own event loop.
+- Explain when GitHub is limiting update checks or the connection failed. Update alerts no longer show the full download URL.
+
 ## [4.1.2] - 2026-12-29
 
 ### Fixed

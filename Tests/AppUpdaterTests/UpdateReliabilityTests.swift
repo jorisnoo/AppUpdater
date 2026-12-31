@@ -473,7 +473,7 @@ private struct FailingProvider: ReleaseProvider {
 }
 
 @MainActor
-private final class ReplyApplication: NSApplication {
+final class ReplyApplication: NSApplication {
     var onReply: ((Bool) -> Void)?
     override func reply(toApplicationShouldTerminate shouldTerminate: Bool) { onReply?(shouldTerminate) }
 }
